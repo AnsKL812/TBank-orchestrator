@@ -1,0 +1,40 @@
+# Для локальной разработки и интеграции. Боевой деплой — зона инфраструктуры.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: trip
+      POSTGRES_PASSWORD: trip
+      POSTGRES_DB: trip
+    ports: ["5433:5432"]   # 5433 снаружи: на Windows 5432 часто занят локальным Postgres
+    volumes:
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trip -d trip"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  suppliers:
+    build: ./suppliers
+    ports: ["8001:8001"]
+
+  orchestrator:
+    build: ./orchestrator
+    ports: ["8000:8000"]
+    environment:
+      DATABASE_URL: postgresql://trip:trip@postgres:5432/trip
+      SUPPLIER_URL: http://suppliers:8001      # имя сервиса, не localhost!
+      WORKER_ID: orchestrator-1                # стабильный id: после рестарта заказы подхватываются сразу
+      STEP_DELAY: "2"
+      SUPPLIER_TIMEOUT: "3"
+      CORS_ORIGINS: "*"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      suppliers:
+        condition: service_started
+
+volumes:
+  pgdata:

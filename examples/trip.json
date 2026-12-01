@@ -1,0 +1,8 @@
+{
+  "customer": { "name": "Иван Петров", "email": "ivan@example.com" },
+  "flight":    { "from": "OMS", "to": "LED", "date": "2026-12-20", "passengers": 1 },
+  "hotel":     { "city": "LED", "checkIn": "2026-12-20", "checkOut": "2026-12-25",
+                 "hotelId": "H-101", "alternativeHotelIds": ["H-102"] },
+  "insurance": { "plan": "basic" },
+  "transfer":  { "from": "LED airport", "to": "hotel" }
+}

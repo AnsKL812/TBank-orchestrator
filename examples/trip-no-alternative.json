@@ -1,0 +1,7 @@
+{
+  "customer": { "name": "Мария Иванова", "email": "maria@example.com" },
+  "flight":    { "from": "OMS", "to": "KZN", "date": "2026-12-22", "passengers": 2 },
+  "hotel":     { "city": "KZN", "checkIn": "2026-12-22", "checkOut": "2026-12-24", "hotelId": "H-301" },
+  "insurance": { "plan": "standard" },
+  "transfer":  { "from": "KZN airport", "to": "hotel" }
+}
