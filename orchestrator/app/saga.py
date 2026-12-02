@@ -183,7 +183,7 @@ async def on_reserve_result(order_id: uuid.UUID, item, res: SupplierResult, log_
 
     def journal(extra: str = "") -> dict:
         full = text + extra
-        return {"close_log": (log_id, full)} if log_id else {"logs": [("check", rid, full)]}
+        return {"close_log": (log_id, full)} if log_id is not None else {"logs": [("check", rid, full)]}
 
     if res.kind == "confirmed":
         await db.save_item(order_id, item["id"],

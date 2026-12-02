@@ -1,0 +1,4 @@
+-r orchestrator/requirements.txt
+-r suppliers/requirements.txt
+pytest>=8
+pytest-asyncio>=0.24
