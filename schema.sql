@@ -9,7 +9,7 @@ CREATE TABLE orders (
     status           TEXT NOT NULL DEFAULT 'NEW'
         CHECK (status IN ('NEW','IN_PROGRESS','CONFIRMED','COMPENSATING','CANCELLED','FAILED')),
     cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,     -- клиент попросил отмену -> компенсация
-    next_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(), -- когда воркер возьмёт заказ снова
+    step_seq         INTEGER NOT NULL DEFAULT 0,   -- номер текущего шага саги; сообщение с другим номером — дубль
     locked_by        TEXT,                         -- аренда: какой воркер держит заказ
     locked_until     TIMESTAMPTZ,                  -- ... и до какого времени
     version          INTEGER NOT NULL DEFAULT 0,
@@ -48,11 +48,23 @@ CREATE TABLE saga_steps (                          -- журнал действ�
 
 -- Быстрый поиск «зависших» заказов для recover()
 CREATE INDEX idx_orders_active ON orders(status) WHERE status IN ('IN_PROGRESS','COMPENSATING');
--- Под запрос воркера «дай следующий заказ, который пора обрабатывать»
-CREATE INDEX idx_orders_ready  ON orders(next_attempt_at)
-    WHERE status IN ('NEW','IN_PROGRESS','COMPENSATING','CONFIRMED');
 CREATE INDEX idx_items_order   ON order_items(order_id);
 CREATE INDEX idx_steps_order   ON saga_steps(order_id);
+
+-- Transactional outbox: задание «сделай шаг саги» пишется в той же транзакции, что и заказ.
+-- Ретранслятор публикует готовые строки (available_at <= now()) в RabbitMQ и ставит published_at.
+CREATE TABLE outbox (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    order_id     UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    step_seq     INTEGER NOT NULL,                  -- для какого шага саги задание
+    available_at TIMESTAMPTZ NOT NULL DEFAULT now(), -- не публиковать раньше (паузы, backoff)
+    published_at TIMESTAMPTZ,                        -- NULL = ещё не отправлено в брокер
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Ретранслятор: «дай неотправленные, которым пора»; подстраховка: «есть ли у заказа задание в очереди»
+CREATE INDEX idx_outbox_pending ON outbox(available_at, id) WHERE published_at IS NULL;
+CREATE INDEX idx_outbox_order   ON outbox(order_id) WHERE published_at IS NULL;
 
 -- updated_at и version обновляются автоматически
 CREATE FUNCTION orders_touch() RETURNS trigger AS $$
@@ -70,7 +82,7 @@ COMMENT ON TABLE  orders      IS 'Заказ составной поездки; 
 COMMENT ON COLUMN orders.idempotency_key IS 'Ключ от клиента: повторный запрос с тем же ключом не создаёт второй заказ';
 COMMENT ON COLUMN orders.request_hash IS 'sha256 тела запроса: тот же ключ с другим телом -> 409';
 COMMENT ON COLUMN orders.cancel_requested IS 'Клиент попросил отменить заказ: воркер запустит компенсацию';
-COMMENT ON COLUMN orders.next_attempt_at IS 'Когда воркер возьмёт заказ снова (паузы между шагами, backoff)';
+COMMENT ON COLUMN orders.step_seq IS 'Номер шага саги: растёт после каждого шага; сообщение из очереди со старым номером — дубль, отбрасывается';
 COMMENT ON COLUMN orders.locked_by IS 'Воркер, который обрабатывает заказ (аренда до locked_until); два воркера не возьмут один заказ';
 COMMENT ON COLUMN orders.version IS 'Растёт при каждом UPDATE (триггер); для оптимистичных блокировок';
 COMMENT ON TABLE  order_items IS 'Позиции заказа: flight, hotel, insurance, transfer; у каждой свой статус';
@@ -81,3 +93,6 @@ COMMENT ON COLUMN order_items.provider_ref IS 'Идентификатор бро
 COMMENT ON COLUMN order_items.status IS 'UNKNOWN = таймаут или неоднозначный ответ, нужна проверка статуса у поставщика';
 COMMENT ON TABLE  saga_steps  IS 'Журнал обращений к поставщикам: book, check, cancel';
 COMMENT ON COLUMN saga_steps.request_id IS 'Идемпотентный идентификатор запроса к поставщику (order_id:type)';
+COMMENT ON TABLE  outbox      IS 'Transactional outbox: задания для воркера, публикуются в RabbitMQ ретранслятором';
+COMMENT ON COLUMN outbox.available_at IS 'Задание можно публиковать не раньше этого времени (пауза между шагами, повтор с задержкой)';
+COMMENT ON COLUMN outbox.published_at IS 'Когда отправлено в RabbitMQ; NULL — ещё в очереди на отправку';

@@ -1,4 +1,4 @@
-"""Воркер саги: двигает заказы по позициям, ретраит, компенсирует, переживает рестарт.
+"""Сага: один шаг машины состояний заказа (advance). Вызывает её воркер (worker.py) по сообщению из RabbitMQ.
 
 Главное правило: перед каждым вызовом поставщика статус позиции (BOOKING) и запись
 в журнале saga_steps с request_id уже закоммичены в БД. Поэтому после падения в любой
@@ -8,44 +8,14 @@
                               \\-> COMPENSATING -> CANCELLED | FAILED (нужен ручной разбор)
 Статусы позиции: PENDING -> BOOKING -> CONFIRMED | UNKNOWN | FAILED; CANCELLING -> CANCELLED
 """
-import asyncio
 import logging
 import random
 import uuid
-
-import asyncpg
 
 from . import config, db
 from .suppliers import SupplierClient, SupplierResult
 
 log = logging.getLogger("orchestrator.saga")
-
-# Берём один заказ, который пора обрабатывать, и «арендуем» его.
-# SKIP LOCKED: два воркера никогда не возьмут один заказ.
-# locked_by = $1: перезапущенный воркер с тем же WORKER_ID сразу забирает свои заказы.
-CLAIM_SQL = """
-UPDATE orders
-   SET locked_by = $1,
-       locked_until = now() + make_interval(secs => $2::double precision)
- WHERE id = (
-        SELECT id FROM orders
-         WHERE (status IN ('NEW', 'IN_PROGRESS', 'COMPENSATING')
-                OR (status = 'CONFIRMED' AND cancel_requested))
-           AND next_attempt_at <= now()
-           AND (locked_until IS NULL OR locked_until < now() OR locked_by = $1)
-         ORDER BY next_attempt_at
-         LIMIT 1
-           FOR UPDATE SKIP LOCKED)
-RETURNING id, status, cancel_requested
-"""
-
-RELEASE_SQL = """
-UPDATE orders
-   SET locked_by = NULL,
-       locked_until = NULL,
-       next_attempt_at = now() + make_interval(secs => $3::double precision)
- WHERE id = $1 AND locked_by = $2
-"""
 
 NEXT_ITEM_SQL = f"""
 SELECT * FROM order_items
@@ -77,41 +47,7 @@ def outcome(res: SupplierResult) -> str:
     return f"UNKNOWN {res.reason or res.kind}"
 
 
-# ---------------------------------------------------------------- цикл воркера
-
-async def run_worker(stop: asyncio.Event) -> None:
-    client = SupplierClient()
-    log.info("Воркер %s запущен", config.WORKER_ID)
-    try:
-        while not stop.is_set():
-            try:
-                order = await db.fetchrow(CLAIM_SQL, config.WORKER_ID, config.LEASE_SECONDS)
-            except (OSError, asyncpg.PostgresError):
-                log.exception("Ошибка БД при выборе заказа")
-                await _sleep(stop, 1.0)
-                continue
-
-            if order is None:
-                await _sleep(stop, config.POLL_INTERVAL)
-                continue
-
-            try:
-                delay = await advance(order, client)
-            except Exception:
-                log.exception("Ошибка при обработке заказа %s", order["id"])
-                delay = 2.0
-            await db.get_pool().execute(RELEASE_SQL, order["id"], config.WORKER_ID, delay)
-    finally:
-        await client.close()
-        log.info("Воркер остановлен")
-
-
-async def _sleep(stop: asyncio.Event, seconds: float) -> None:
-    try:
-        await asyncio.wait_for(stop.wait(), timeout=seconds)
-    except asyncio.TimeoutError:
-        pass
-
+# ---------------------------------------------------------------- один шаг саги
 
 async def advance(order, client: SupplierClient) -> float:
     """Один шаг машины состояний. Возвращает, через сколько секунд вернуться к заказу."""

@@ -66,6 +66,9 @@ async def create_trip(
                        VALUES ($1, $2, 'PENDING', $3, $4, $5)""",
                     order_id, item_type, details, alternatives, f"{order_id}:{item_type}",
                 )
+            # Transactional outbox: задание для воркера в той же транзакции, что и заказ.
+            # Нет заказа — нет задания, есть заказ — задание обязательно будет.
+            await db.enqueue(conn, order_id, 0)
 
     return TripCreated(tripId=str(order_id), status="NEW", duplicate=False)
 
@@ -136,17 +139,22 @@ async def list_trips(limit: int = 20):
 
 @router.post("/trips/{trip_id}/cancel", status_code=202)
 async def cancel_trip(trip_id: uuid.UUID):
-    row = await db.fetchrow(
-        """UPDATE orders SET cancel_requested = TRUE, next_attempt_at = now()
-            WHERE id = $1 AND status IN ('NEW', 'IN_PROGRESS', 'CONFIRMED')
-        RETURNING status""",
-        trip_id,
-    )
-    if row is None:
-        current = await db.fetchrow("SELECT status FROM orders WHERE id = $1", trip_id)
-        if current is None:
-            raise HTTPException(404, "Заказ не найден")
-        raise HTTPException(409, f"Нельзя отменить заказ в статусе {current['status']}")
+    async with db.get_pool().acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """UPDATE orders SET cancel_requested = TRUE
+                    WHERE id = $1 AND status IN ('NEW', 'IN_PROGRESS', 'CONFIRMED')
+                RETURNING status, step_seq""",
+                trip_id,
+            )
+            if row is None:
+                current = await conn.fetchrow("SELECT status FROM orders WHERE id = $1", trip_id)
+                if current is None:
+                    raise HTTPException(404, "Заказ не найден")
+                raise HTTPException(409, f"Нельзя отменить заказ в статусе {current['status']}")
+            # Будим сагу сразу, не дожидаясь паузы. Если задание на этот шаг уже в очереди,
+            # лишнее отсеется по step_seq.
+            await db.enqueue(conn, trip_id, row["step_seq"])
     return {"tripId": str(trip_id), "status": row["status"], "cancelRequested": True}
 
 
@@ -161,9 +169,9 @@ async def retry_compensation(trip_id: uuid.UUID):
     async with db.get_pool().acquire() as conn:
         async with conn.transaction():
             row = await conn.fetchrow(
-                """UPDATE orders SET status = 'COMPENSATING', next_attempt_at = now()
+                """UPDATE orders SET status = 'COMPENSATING'
                     WHERE id = $1 AND status = 'FAILED'
-                RETURNING status""",
+                RETURNING status, step_seq""",
                 trip_id,
             )
             if row is None:
@@ -176,6 +184,7 @@ async def retry_compensation(trip_id: uuid.UUID):
                     WHERE order_id = $1 AND status IN ('CONFIRMED', 'UNKNOWN', 'BOOKING', 'CANCELLING')""",
                 trip_id,
             )
+            await db.enqueue(conn, trip_id, row["step_seq"])
     return {"tripId": str(trip_id), "status": row["status"]}
 
 

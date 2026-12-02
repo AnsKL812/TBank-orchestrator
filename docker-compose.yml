@@ -1,4 +1,7 @@
 # Для локальной разработки и интеграции. Боевой деплой — зона инфраструктуры.
+#
+# orchestrator — REST API: пишет заказ и задание в outbox одной транзакцией.
+# worker       — ретранслятор outbox -> RabbitMQ + потребитель очереди, выполняет шаги саги.
 services:
   postgres:
     image: postgres:16
@@ -16,6 +19,22 @@ services:
       timeout: 3s
       retries: 20
 
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: trip        # guest/guest работает только изнутри контейнера
+      RABBITMQ_DEFAULT_PASS: trip
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # веб-панель: http://localhost:15672 (trip / trip)
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   suppliers:
     build: ./suppliers
     ports: ["8001:8001"]
@@ -25,10 +44,7 @@ services:
     ports: ["8000:8000"]
     environment:
       DATABASE_URL: postgresql://trip:trip@postgres:5432/trip
-      SUPPLIER_URL: http://suppliers:8001      # имя сервиса, не localhost!
-      WORKER_ID: orchestrator-1                # стабильный id: после рестарта заказы подхватываются сразу
-      STEP_DELAY: "2"
-      SUPPLIER_TIMEOUT: "3"
+      SUPPLIER_URL: http://suppliers:8001      # для /demo/*: имя сервиса, не localhost!
       CORS_ORIGINS: "*"
     depends_on:
       postgres:
@@ -36,5 +52,25 @@ services:
       suppliers:
         condition: service_started
 
+  worker:
+    build: ./orchestrator
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql://trip:trip@postgres:5432/trip
+      RABBITMQ_URL: amqp://trip:trip@rabbitmq:5672/
+      SUPPLIER_URL: http://suppliers:8001
+      # WORKER_ID не задаём: берётся имя хоста контейнера — уникально для каждой копии
+      # (--scale worker=N) и не меняется при перезапуске того же контейнера.
+      STEP_DELAY: "2"
+      SUPPLIER_TIMEOUT: "3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      suppliers:
+        condition: service_started
+
 volumes:
   pgdata:
+  rabbitdata:

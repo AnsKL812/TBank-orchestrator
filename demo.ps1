@@ -129,13 +129,13 @@ switch ($Scenario) {
         $id = New-Trip "examples\trip.json" "demo-crash-$stamp"
         Start-Sleep -Seconds 3
         Show-Trip $id | Out-Null
-        Write-Host "`n>>> Роняем оркестратор: docker compose kill orchestrator" -ForegroundColor Red
+        Write-Host "`n>>> Роняем воркер саги: docker compose kill worker" -ForegroundColor Red
         # cmd склеивает stderr docker со stdout, иначе PowerShell 5.1 рисует его как красную ошибку
-        cmd /c "docker compose kill orchestrator 2>&1" | Out-Host
-        Start-Sleep -Seconds 3
-        Write-Host ">>> Поднимаем снова: docker compose start orchestrator`n" -ForegroundColor Red
-        cmd /c "docker compose start orchestrator 2>&1" | Out-Host
-        Wait-Health
+        cmd /c "docker compose kill worker 2>&1" | Out-Host
+        Write-Host "API продолжает отвечать, заказ стоит на месте:" -ForegroundColor Yellow
+        for ($i = 0; $i -lt 3; $i++) { Show-Trip $id | Out-Null; Start-Sleep -Seconds 1 }
+        Write-Host ">>> Поднимаем снова: docker compose start worker`n" -ForegroundColor Red
+        cmd /c "docker compose start worker 2>&1" | Out-Host
         Wait-Trip $id | Out-Null
     }
     "manual" {

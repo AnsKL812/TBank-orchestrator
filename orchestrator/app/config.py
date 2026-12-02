@@ -30,6 +30,16 @@ BACKOFF_MAX = _float("BACKOFF_MAX", 8.0)
 # Пауза между шагами, чтобы на показе было видно, как шаги проходят по очереди
 # (и было время «уронить» оркестратор посреди процесса).
 STEP_DELAY = _float("STEP_DELAY", 1.5)
-POLL_INTERVAL = _float("POLL_INTERVAL", 0.5)
+
+# RabbitMQ и transactional outbox (worker.py)
+RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://trip:trip@localhost:5672/")
+QUEUE_NAME = os.getenv("QUEUE_NAME", "saga.steps")
+PREFETCH = _int("PREFETCH", 10)                     # сколько заказов воркер ведёт параллельно
+RELAY_INTERVAL = _float("RELAY_INTERVAL", 0.2)      # как часто ретранслятор смотрит в outbox
+RELAY_BATCH = _int("RELAY_BATCH", 100)
+# Подстраховка: активный заказ без заданий в outbox и без движения столько секунд -> новое задание.
+# Нужна, если сообщение потерялось вместе с брокером.
+REAPER_INTERVAL = _float("REAPER_INTERVAL", 15.0)
+STALE_SECONDS = _float("STALE_SECONDS", 30.0)
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]

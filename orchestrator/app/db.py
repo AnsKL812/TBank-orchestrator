@@ -66,6 +66,18 @@ async def fetch(sql: str, *args: Any) -> list[asyncpg.Record]:
     return await get_pool().fetch(sql, *args)
 
 
+async def enqueue(conn: asyncpg.Connection, order_id: uuid.UUID, step_seq: int, delay: float = 0.0) -> None:
+    """Transactional outbox: задание «сделай шаг step_seq саги заказа» — в транзакции вызывающего.
+
+    Ретранслятор опубликует его в RabbitMQ не раньше чем через delay секунд.
+    """
+    await conn.execute(
+        """INSERT INTO outbox (order_id, step_seq, available_at)
+           VALUES ($1, $2, now() + make_interval(secs => $3::double precision))""",
+        order_id, step_seq, delay,
+    )
+
+
 async def _insert_logs(conn: asyncpg.Connection, order_id: uuid.UUID, item_id: int, logs: Iterable[Log]) -> int | None:
     last_id = None
     for action, request_id, outcome in logs:
